@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from leboncoin_mcp import names
 from leboncoin_mcp.geocoding import CityPoint
+from leboncoin_mcp.market import collect_pages, export_ads, price_stats
 
 # lbc only takes closed price ranges.
 NO_PRICE_LIMIT = 1_000_000_000
@@ -201,6 +202,7 @@ def _has_next_page(search: Search, page: int, limit: int) -> bool:
 
 def build_server(leboncoin: Leboncoin, geocoder: Geocoder) -> MCPServer:
     mcp = MCPServer("leboncoin")
+    market_lock = anyio.Lock()
 
     async def places(
         cities: list[CityQuery], departments: list[str], regions: list[str]
@@ -220,7 +222,6 @@ def build_server(leboncoin: Leboncoin, geocoder: Geocoder) -> MCPServer:
         found += [names.region(name) for name in regions]
         return found
 
-    @mcp.tool()
     async def search_ads(  # noqa: PLR0913, PLR0917 - each argument is a criterion
         text: str | None = None,
         category: str | None = None,
@@ -280,7 +281,10 @@ def build_server(leboncoin: Leboncoin, geocoder: Geocoder) -> MCPServer:
                 "ad_type": AdType.OFFER,
             }
             if price_min is not None or price_max is not None:
-                criteria["price"] = [price_min or 0, price_max or NO_PRICE_LIMIT]
+                criteria["price"] = [
+                    price_min if price_min is not None else 0,
+                    price_max if price_max is not None else NO_PRICE_LIMIT,
+                ]
         search = await _call_leboncoin(
             lambda: leboncoin.search(**criteria), "Leboncoin found no such search."
         )
@@ -290,6 +294,72 @@ def build_server(leboncoin: Leboncoin, geocoder: Geocoder) -> MCPServer:
             has_next_page=_has_next_page(search, page, limit),
             ads=[_summary(ad) for ad in search.ads],
         )
+
+    mcp.tool()(search_ads)
+
+    @mcp.tool()
+    async def search_market(  # noqa: PLR0913, PLR0917
+        text: str | None = None,
+        category: str | None = None,
+        cities: list[CityQuery] | None = None,
+        departments: list[str] | None = None,
+        regions: list[str] | None = None,
+        price_min: int | None = None,
+        price_max: int | None = None,
+        seller_type: SellerTypeName | None = None,
+        shippable_only: bool | None = None,
+        sort: SortName | None = None,
+        url: str | None = None,
+        limit: int = Field(default=35, ge=1, le=50),
+        page: int = Field(default=1, ge=1),
+        max_pages: int = Field(default=3, ge=1, le=5),
+        max_ads: int = Field(default=100, ge=1, le=200),
+        delay_seconds: float = Field(default=2, ge=2, le=15),
+        output: Literal["summary", "ads", "csv", "json"] = "ads",
+    ) -> dict[str, Any]:
+        """Sample pages, deduplicate ads and calculate asking-price statistics.
+
+        Uses the same filters as search_ads. Summary omits listings.
+        CSV/JSON return export content, without writing files.
+        Stops on errors and marks partial results.
+        """
+        if price_min is not None and price_min < 0:
+            raise ToolError("price_min cannot be negative.")
+        if price_max is not None and price_max < 0:
+            raise ToolError("price_max cannot be negative.")
+        if price_min is not None and price_max is not None and price_min > price_max:
+            raise ToolError("price_min cannot exceed price_max.")
+
+        async def fetch_page(number: int) -> dict[str, Any]:
+            result = await search_ads(
+                text=text,
+                category=category,
+                cities=cities,
+                departments=departments,
+                regions=regions,
+                price_min=price_min,
+                price_max=price_max,
+                seller_type=seller_type,
+                shippable_only=shippable_only,
+                sort=sort,
+                url=url,
+                limit=limit,
+                page=number,
+            )
+            return result.model_dump(mode="json")
+
+        async with market_lock:
+            result = await collect_pages(
+                fetch_page, page, max_pages, max_ads, delay_seconds, (ToolError,)
+            )
+        ads = result.pop("ads")
+        result["statistics"] = price_stats(ads)
+        if output == "ads":
+            result["ads"] = ads
+        elif output != "summary":
+            result["export_format"] = output
+            result["export_content"] = export_ads(ads, output)
+        return result
 
     @mcp.tool()
     async def get_ad(
