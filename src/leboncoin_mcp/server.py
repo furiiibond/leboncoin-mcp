@@ -60,6 +60,19 @@ class AdSummary(BaseModel):
     seller_type: str
     shippable: bool
     url: str
+    listing_status: str | None = Field(
+        description="Leboncoin's technical listing status, e.g. active. An active "
+        "listing can still be sold; check transaction_status as well."
+    )
+    transaction_status: str | None = Field(
+        description="Raw transaction status from Leboncoin, e.g. sold. Takes "
+        "precedence for availability. Null means no transaction status was returned, "
+        "not proof that the item is available."
+    )
+    transaction_status_label: str | None = Field(
+        description="Leboncoin's human-readable transaction status, e.g. Vendu "
+        "or Offre en cours, when provided."
+    )
 
 
 class SearchResult(BaseModel):
@@ -179,6 +192,7 @@ def _price(ad: Ad) -> float | None:
 
 
 def _summary(ad: Ad) -> AdSummary:
+    transaction = ad.attributes.get("transaction_status")
     return AdSummary(
         id=ad.id,
         title=ad.title,
@@ -190,6 +204,9 @@ def _summary(ad: Ad) -> AdSummary:
         seller_type=ad.raw.get("owner", {}).get("type"),
         shippable=_attribute(ad, "shippable") == "true",
         url=ad.url,
+        listing_status=ad.raw.get("status"),
+        transaction_status=transaction.value if transaction else None,
+        transaction_status_label=transaction.value_label if transaction else None,
     )
 
 
@@ -249,7 +266,8 @@ def build_server(leboncoin: Leboncoin, geocoder: Geocoder) -> MCPServer:
         Places combine: an ad matches if it lies in any of the cities,
         departments or regions given. Departments take a name or a number;
         regions are the current French regions. Use get_ad for an ad's full
-        description and get_seller for its seller.
+        description, current transaction status and get_seller for its seller.
+        Check transaction_status and its label before treating an ad as available.
         """
         criteria: dict[str, Any] = {"limit": limit, "page": page}
         if url is not None:
@@ -295,11 +313,16 @@ def build_server(leboncoin: Leboncoin, geocoder: Geocoder) -> MCPServer:
     async def get_ad(
         ad: str = Field(description="An ad id, or its URL on the Leboncoin site."),
     ) -> FullAd:
-        """Get an ad's full description, category facts, photos and seller."""
+        """Get an ad's full description, transaction status, photos and seller.
+
+        A listing can be active even if sold or a transaction is in progress.
+        Check transaction_status and transaction_status_label for availability.
+        """
         ad_id = _ad_id(ad)
         found = await _call_leboncoin(
             lambda: leboncoin.get_ad(ad_id),
-            f"Unavailable ad: {ad_id} was sold, withdrawn or has expired.",
+            f"Unavailable ad: {ad_id} was not found. It may be sold, withdrawn "
+            "or expired; its transaction status is unknown.",
         )
         return _full_ad(found)
 
