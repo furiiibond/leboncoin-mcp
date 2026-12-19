@@ -17,6 +17,9 @@ async def test_get_ad_returns_the_full_ad(call: Call) -> None:
     assert "profile_picture_url" not in ad["attributes"]
     assert ad["images"] == ["https://img.leboncoin.fr/fixture.jpg"] * 2
     assert ad["shippable"] is True
+    assert ad["listing_status"] == "active"
+    assert ad["transaction_status"] is None
+    assert ad["transaction_status_label"] is None
     assert ad["seller"] == {
         "id": "00000000-0000-4000-8000-000000000001",
         "name": "Vendeur A",
@@ -125,3 +128,45 @@ async def test_an_ad_missing_place_details_is_still_returned(
     result = await call("get_ad", {"ad": "1"})
 
     assert result.structured_content["department"] is None
+
+
+@pytest.mark.parametrize(
+    ("status", "label"),
+    [
+        ("sold", "Vendu"),
+        ("pending", "Offre en cours"),
+        ("future_status", "Nouveau statut"),
+        ("sold", None),
+    ],
+)
+async def test_get_ad_preserves_transaction_status(
+    call: Call, leboncoin: FakeLeboncoin, status: str, label: str | None
+) -> None:
+    leboncoin.ad_raw["attributes"].append(
+        {
+            "key": "transaction_status",
+            "value": status,
+            "value_label": label,
+            "generic": False,
+        }
+    )
+
+    result = await call("get_ad", {"ad": "3291258592"})
+
+    assert not result.is_error
+    ad = result.structured_content
+    # A sold item can still have an active listing.
+    assert ad["listing_status"] == "active"
+    assert ad["transaction_status"] == status
+    assert ad["transaction_status_label"] == label
+
+
+async def test_get_ad_missing_listing_status(
+    call: Call, leboncoin: FakeLeboncoin
+) -> None:
+    del leboncoin.ad_raw["status"]
+
+    result = await call("get_ad", {"ad": "3291258592"})
+
+    assert not result.is_error
+    assert result.structured_content["listing_status"] is None

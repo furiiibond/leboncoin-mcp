@@ -13,10 +13,23 @@ It builds on [`lbc`](https://github.com/etienne-hd/lbc), which speaks Leboncoin'
 | Tool | What it returns |
 |---|---|
 | `search_ads` | One page of ads matching text, category, cities with a radius, departments, regions, price range, seller type and shipping, or a search URL copied from Leboncoin. |
-| `get_ad` | An ad's full description, category facts, photos and seller, from its id or URL. |
+| `get_ad` | An ad's full description, category facts, transaction status, photos and seller, from its id or URL. |
 | `get_seller` | A seller's rating, responsiveness, seniority and activity. |
 
 Names are matched leniently (`velos`, `Vélos`, `Côtes-d'Armor`, `22`), and an unknown or ambiguous name answers with what it could mean. Cities are located through [geo.api.gouv.fr](https://geo.api.gouv.fr).
+
+### Ad availability
+
+Both `search_ads` and `get_ad` expose:
+- `listing_status`: technical listing status (e.g. `active`).
+- `transaction_status`: Leboncoin's raw transaction status (e.g. `sold`).
+- `transaction_status_label`: the corresponding label when supplied (e.g. `Vendu`).
+
+An active listing can already be sold or have an offer in progress. Prefer the
+transaction status over the technical listing status. A null transaction status
+means it was not returned by Leboncoin; it does not confirm availability.
+Search results may omit it, so use `get_ad` for current details. Unrecognized
+statuses and labels are passed through as received.
 
 ## Run it
 

@@ -21,6 +21,9 @@ async def test_search_returns_ad_summaries_and_total(call: Call) -> None:
         "seller_type": "private",
         "shippable": True,
         "url": "https://www.leboncoin.fr/ad/velos/3291258592",
+        "listing_status": "active",
+        "transaction_status": None,
+        "transaction_status_label": None,
     }
     assert content["ads"][1]["shippable"] is False
 
@@ -186,3 +189,25 @@ async def test_an_ad_priced_at_zero_keeps_its_price(
     summaries = result.structured_content["ads"]
     assert summaries[0]["price"] == 0.0
     assert summaries[1]["price"] is None
+
+
+async def test_search_preserves_transaction_status_when_present(
+    call: Call, leboncoin: FakeLeboncoin
+) -> None:
+    leboncoin.search_raw["ads"][0]["attributes"].append(
+        {
+            "key": "transaction_status",
+            "value": "sold",
+            "value_label": "Vendu",
+            "generic": False,
+        }
+    )
+
+    result = await call("search_ads", {})
+
+    assert not result.is_error
+    first = result.structured_content["ads"][0]
+    assert first["listing_status"] == "active"
+    assert first["transaction_status"] == "sold"
+    assert first["transaction_status_label"] == "Vendu"
+    assert result.structured_content["ads"][1]["transaction_status"] is None
